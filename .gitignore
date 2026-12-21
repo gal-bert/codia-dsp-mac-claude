@@ -1,0 +1,12 @@
+# Only the Mac app and the protocol notes are tracked. The decompiled Windows app (src/), its binaries
+# (extracted/, tools/), the exported vendor database (db/) and the handoff brief stay local.
+/*
+!/.gitignore
+!/README.md
+!/PROTOCOL.md
+!/CodiaDSP/
+
+CodiaDSP/build/
+CodiaDSP/.build/
+.swiftpm/
+.DS_Store
