@@ -222,6 +222,7 @@ struct GraphKey: View {
         HStack(spacing: 16) {
             item(Theme.text, "This output", line: true)
             item(Theme.accent, "Selected band")
+            item(Theme.danger, "Band off")
             item(Theme.hpf, "High-pass cut")
             item(Theme.lpf, "Low-pass cut")
             if boosts { item(Theme.boost, "Bass / mid / treble boost (all outputs, approx.)") }
@@ -357,8 +358,8 @@ struct EqGraph: View {
         let isSel = i == selected
         let d: CGFloat = isSel ? 18 : 12
         Circle()
-            .fill(isSel ? Theme.accent : Theme.field)
-            .overlay(Circle().strokeBorder(b.bypass ? Theme.faint : (isSel ? Color.white : Theme.text), lineWidth: 1.5))
+            .fill(isSel ? (b.bypass ? Theme.danger : Theme.accent) : (b.bypass ? Theme.danger.opacity(0.25) : Theme.field))
+            .overlay(Circle().strokeBorder(b.bypass ? Theme.danger : (isSel ? Color.white : Theme.text), style: StrokeStyle(lineWidth: 1.5, dash: b.bypass && !isSel ? [2, 2] : [])))
             .overlay { if isSel { Text("\(i + 1)").font(Theme.mono(9, .bold)).foregroundStyle(.black) } }
             .frame(width: d, height: d)
             .frame(width: 30, height: 30)
@@ -371,7 +372,7 @@ struct EqGraph: View {
                     .onEnded { g in move(i, b, by: g.translation, plot: plot); dragStart = nil }
             )
             .simultaneousGesture(TapGesture(count: 2).onEnded { var v = b; v.gainDb = 0; if v != b { onBandChange(i, v) } })
-            .help("Band \(i + 1): \(compactHz(Double(b.fc))) Hz, \(String(format: "%+.1f", b.gainDb)) dB, Q \(String(format: "%.2f", b.q))")
+            .help("Band \(i + 1)\(b.bypass ? " (off)" : ""): \(compactHz(Double(b.fc))) Hz, \(String(format: "%+.1f", b.gainDb)) dB, Q \(String(format: "%.2f", b.q))")
     }
 
     /// A draggable tab on a crossover edge: HPF to the right of its line, LPF to the left, one row under the top.
@@ -552,30 +553,43 @@ struct CrossoverPanel: View {
         let ch = c.selectedChannel
         let fx = ["Bass", "Mid", "Treble"].filter { c.state.boosters[$0] != nil }
         Panel(title: fx.isEmpty ? "Crossover" : "Crossover & Sound FX") {
-            Hint("Crossover: CH\(channelNumber(ch)) · \(channelName(c, ch)). Drag HPF / LPF on the graph above.")
+            Hint("Drag HPF / LPF on the graph above, or set them here")
         } content: {
             HStack(alignment: .top, spacing: 0) {
-                HStack(alignment: .top, spacing: 18) {
-                    FilterControls(title: "High-pass", subtitle: "cuts below", ch: ch, high: true)
-                    Rectangle().fill(Theme.border).frame(width: 1, height: 58)
-                    FilterControls(title: "Low-pass", subtitle: "cuts above", ch: ch, high: false)
-                }
-                .frame(maxWidth: .infinity)
+                CrossoverGrid(ch: ch)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 if !fx.isEmpty {
+                    Rectangle().fill(Theme.border).frame(width: 1).padding(.horizontal, 18)
                     SoundFxGroup(names: fx)
-                        .padding(.leading, 18)
-                        .overlay(alignment: .leading) { Rectangle().fill(Theme.border).frame(width: 1) }
-                        .padding(.leading, 18)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
 
-/// One filter: on/off, frequency, and the type split into family and slope.
-struct FilterControls: View {
+/// Section heading used by both halves of the Crossover & Sound FX panel.
+struct SectionHeading<Trailing: View>: View {
+    let title: String, detail: String
+    var color: Color = Theme.text
+    @ViewBuilder var trailing: Trailing
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(color)
+            Text(detail).font(.system(size: 12)).foregroundStyle(Theme.muted).lineLimit(1)
+            Spacer(minLength: 8)
+            trailing
+        }
+        .frame(height: 22)
+    }
+}
+
+/// High-pass and low-pass, one row each: on/off, name, frequency, family, slope.
+struct CrossoverGrid: View {
     @Environment(DeviceController.self) private var c
-    let title: String, subtitle: String, ch: String, high: Bool
+    let ch: String
 
     private struct Option: Hashable { let index: Int; let family: FilterResponse.Family; let order: Int }
 
@@ -584,63 +598,74 @@ struct FilterControls: View {
     }
 
     var body: some View {
-        let value = high ? c.state.hpf[ch] : c.state.lpf[ch]
-        let color = high ? Theme.hpf : Theme.lpf
         let options = (c.model?.crossoverTypeNames ?? []).enumerated().compactMap { i, n in
             FilterResponse.parseType(n).map { Option(index: i, family: $0.0, order: $0.1) }
         }
-        VStack(alignment: .leading, spacing: 10) {
-            if let x = value {
-                let current = options.first { $0.index == Int(x.type) }
-                HStack(spacing: 10) {
-                    Toggle(isOn: Binding(get: { !x.bypass }, set: { var v = x; v.bypass = !$0; c.setCrossover(ch, high: high, v) })) { EmptyView() }
-                        .toggleStyle(.switch).controlSize(.small).labelsHidden()
-                        .tint(color)
-                        .help("Turn the \(title.lowercased()) filter on or off")
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(x.bypass ? Theme.muted : color)
-                        Text(x.bypass ? "off" : "\(subtitle) \(compactHz(Double(x.fc))) Hz")
-                            .font(.system(size: 11)).foregroundStyle(Theme.faint).lineLimit(1)
-                    }
-                    Spacer(minLength: 6)
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeading(title: "Crossover", detail: "CH\(channelNumber(ch)) · \(channelName(c, ch))") { EmptyView() }
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 12) {
+                row(high: true, options: options)
+                row(high: false, options: options)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func row(high: Bool, options: [Option]) -> some View {
+        let value = high ? c.state.hpf[ch] : c.state.lpf[ch]
+        let color = high ? Theme.hpf : Theme.lpf
+        let title = high ? "High-pass" : "Low-pass"
+        if let x = value {
+            let current = options.first { $0.index == Int(x.type) }
+            let families = options.reduce(into: [FilterResponse.Family]()) { if !$0.contains($1.family) { $0.append($1.family) } }
+            GridRow {
+                Toggle(isOn: Binding(get: { !x.bypass }, set: { var v = x; v.bypass = !$0; c.setCrossover(ch, high: high, v) })) { EmptyView() }
+                    .toggleStyle(.switch).controlSize(.small).labelsHidden().tint(color)
+                    .help("Turn the \(title.lowercased()) filter on or off")
+                Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(x.bypass ? Theme.muted : color)
+                    .fixedSize()
+                    .help(x.bypass ? "\(title) is off: nothing is cut" : "Cuts \(high ? "below" : "above") \(compactHz(Double(x.fc))) Hz")
+                HStack(spacing: 4) {
                     NumberField(value: Double(x.fc), range: 20 ... 22000, step: 1, format: "%.0f", width: 66, fontSize: 13, height: 24) {
                         var v = x; v.fc = UInt32($0); c.setCrossover(ch, high: high, v)
                     }
                     Text("Hz").font(Theme.mono(11)).foregroundStyle(Theme.faint)
                 }
-                HStack(spacing: 8) {
-                    let families = options.reduce(into: [FilterResponse.Family]()) { if !$0.contains($1.family) { $0.append($1.family) } }
-                    Picker("Family", selection: Binding(
-                        get: { current?.family ?? .butterworth },
-                        set: { fam in
-                            let want = current?.order ?? 2
-                            if let o = options.filter({ $0.family == fam }).min(by: { abs($0.order - want) < abs($1.order - want) }) {
-                                var v = x; v.type = UInt8(o.index); c.setCrossover(ch, high: high, v)
-                            }
-                        })) {
-                        ForEach(families, id: \.self) { Text(Self.familyName($0)).tag($0) }
-                    }
-                    .labelsHidden().controlSize(.small).frame(maxWidth: 150)
-                    .help("Filter family")
-                    Picker("Slope", selection: Binding(
-                        get: { current?.order ?? 2 },
-                        set: { order in
-                            if let o = options.first(where: { $0.family == current?.family && $0.order == order }) {
-                                var v = x; v.type = UInt8(o.index); c.setCrossover(ch, high: high, v)
-                            }
-                        })) {
-                        ForEach(options.filter { $0.family == current?.family }.map(\.order), id: \.self) { Text("\($0 * 6) dB/oct").tag($0) }
-                    }
-                    .labelsHidden().controlSize(.small).frame(maxWidth: 110)
-                    .help("Slope: how steeply it cuts")
+                .fixedSize()
+                Picker("Family", selection: Binding(
+                    get: { current?.family ?? .butterworth },
+                    set: { fam in
+                        let want = current?.order ?? 2
+                        if let o = options.filter({ $0.family == fam }).min(by: { abs($0.order - want) < abs($1.order - want) }) {
+                            var v = x; v.type = UInt8(o.index); c.setCrossover(ch, high: high, v)
+                        }
+                    })) {
+                    ForEach(families, id: \.self) { Text(Self.familyName($0)).tag($0) }
                 }
+                .labelsHidden().controlSize(.small).frame(minWidth: 84, maxWidth: .infinity)
+                .help("Filter family")
                 .opacity(x.bypass ? 0.5 : 1)
-            } else {
+                Picker("Slope", selection: Binding(
+                    get: { current?.order ?? 2 },
+                    set: { order in
+                        if let o = options.first(where: { $0.family == current?.family && $0.order == order }) {
+                            var v = x; v.type = UInt8(o.index); c.setCrossover(ch, high: high, v)
+                        }
+                    })) {
+                    ForEach(options.filter { $0.family == current?.family }.map(\.order), id: \.self) { Text("\($0 * 6) dB/oct").tag($0) }
+                }
+                .labelsHidden().controlSize(.small).frame(minWidth: 80, maxWidth: 160)
+                .help("Slope: how steeply it cuts")
+                .opacity(x.bypass ? 0.5 : 1)
+            }
+        } else {
+            GridRow {
+                Color.clear.frame(width: 1, height: 1)
                 Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.muted)
-                Text("Not available on this output").font(.system(size: 12)).foregroundStyle(Theme.faint)
+                Text("not available on this output").font(.system(size: 12)).foregroundStyle(Theme.faint)
+                    .gridCellColumns(3)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -652,26 +677,24 @@ struct SoundFxGroup: View {
     var body: some View {
         let bp = c.model?.param("BOOSTER", "Gain")
         let range = (bp?.min ?? -6) ... (bp?.max ?? 6)
-        let caption = ["Bass": "~100 Hz shelf", "Mid": "~1 kHz", "Treble": "~8 kHz shelf"]
+        let caption = ["Bass": "~100 Hz", "Mid": "~1 kHz", "Treble": "~8 kHz"]
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Text("Sound FX").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.boost)
-                Text("all outputs").font(.system(size: 12)).foregroundStyle(Theme.muted)
-                Spacer(minLength: 8)
+            SectionHeading(title: "Sound FX", detail: "all outputs", color: Theme.boost) {
                 Button("Reset") { for n in names where c.state.boosters[n] != 0 { c.setBooster(n, 0) } }
                     .buttonStyle(.bordered).controlSize(.small)
                     .disabled(names.allSatisfy { c.state.boosters[$0] == 0 })
                     .help("Set bass, mid and treble back to 0 dB")
             }
-            HStack(alignment: .top, spacing: 16) {
-                ForEach(names, id: \.self) { n in
-                    Knob(title: n, value: Double(c.state.boosters[n] ?? 0), range: range, step: 0.1, size: 38, caption: caption[n] ?? "", tint: Theme.boost) {
+            HStack(alignment: .center, spacing: 0) {
+                ForEach(Array(names.enumerated()), id: \.offset) { i, n in
+                    if i > 0 { Spacer(minLength: 10) }
+                    Knob(title: n, value: Double(c.state.boosters[n] ?? 0), range: range, step: 0.1, size: 50, caption: caption[n] ?? "",
+                         tint: Theme.boost, horizontal: true) {
                         c.setBooster(n, Float($0))
                     }
                 }
             }
         }
-        .fixedSize()
     }
 }
 
@@ -790,17 +813,17 @@ struct BandColumn: View {
                 Text("\(index + 1)")
                     .font(Theme.mono(13, .semibold))
                     .strikethrough(band.bypass)
-                    .foregroundStyle(band.bypass ? Theme.faint : (selected ? Theme.accent : Theme.text))
+                    .foregroundStyle(band.bypass ? Theme.danger : (selected ? Theme.accent : Theme.text))
                     .frame(width: width - 2, height: Self.numberH)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help(band.bypass ? "Band \(index + 1) is off. Click to turn it on." : "Click to switch band \(index + 1) off")
-            Text(String(format: "%+.1f", band.gainDb))
+            Text(band.bypass ? "off" : String(format: "%+.1f", band.gainDb))
                 .font(Theme.mono(font, .medium))
-                .foregroundStyle(band.gainDb == 0 ? Theme.faint : Theme.text)
+                .foregroundStyle(band.bypass ? Theme.danger : (band.gainDb == 0 ? Theme.faint : (band.gainDb > 0 ? Theme.gainUp : Theme.gainDown)))
                 .frame(height: Self.dbH)
-            VFader(value: Double(band.gainDb), range: gainRange, step: 0.1, highlighted: selected, dimmed: band.bypass, onBegin: select) {
+            VFader(value: Double(band.gainDb), range: gainRange, step: 0.1, highlighted: selected, dimmed: band.bypass, signed: true, onBegin: select) {
                 var v = band; v.gainDb = Float($0); onChange(v)
             }
             .frame(width: min(width - 8, 40))
@@ -814,8 +837,9 @@ struct BandColumn: View {
         }
         .padding(.vertical, Self.vpad)
         .frame(width: width)
-        .background(RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous).fill(selected ? Theme.raised : .clear))
-        .overlay(alignment: .top) { Rectangle().fill(selected ? Theme.accent : .clear).frame(height: 2) }
+        .background(RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+            .fill(band.bypass ? Theme.danger.opacity(selected ? 0.20 : 0.12) : (selected ? Theme.raised : Theme.surface)))
+        .overlay(alignment: .top) { Rectangle().fill(selected ? Theme.accent : (band.bypass ? Theme.danger : .clear)).frame(height: 2) }
         .contentShape(Rectangle())
         .simultaneousGesture(TapGesture().onEnded(select))
     }

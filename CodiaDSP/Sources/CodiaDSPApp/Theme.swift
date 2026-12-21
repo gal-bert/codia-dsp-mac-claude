@@ -21,6 +21,8 @@ enum Theme {
     static let hpf = Color(red: 1.00, green: 0.62, blue: 0.26)      // high-pass: what it cuts, its handle
     static let lpf = Color(red: 0.68, green: 0.56, blue: 1.00)      // low-pass
     static let boost = Color(red: 0.30, green: 0.82, blue: 0.68)    // bass / mid / treble boost
+    static let gainUp = Color(red: 0.74, green: 0.90, blue: 0.34)   // an EQ band raised above 0 dB
+    static let gainDown = Color(red: 1.00, green: 0.42, blue: 0.40) // an EQ band cut below 0 dB
 
     /// One colour per output for the compare overlay (kept clear of the HPF / LPF / boost / selection colours).
     static let channelColors: [Color] = [

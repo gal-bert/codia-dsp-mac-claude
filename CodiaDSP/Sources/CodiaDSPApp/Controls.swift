@@ -138,7 +138,10 @@ struct VFader: View {
     var center: Double = 0
     var step: Double = 0.1
     var highlighted = false
+    /// Off (a muted output or a switched-off band): the track turns red and the fill fades.
     var dimmed = false
+    /// Colour the fill by direction: raised in `gainUp`, cut in `gainDown`.
+    var signed = false
     var onBegin: () -> Void = {}
     let onChange: (Double) -> Void
 
@@ -147,27 +150,48 @@ struct VFader: View {
     var body: some View {
         GeometryReader { geo in
             let h = geo.size.height, w = geo.size.width
-            let capH: CGFloat = 8
+            let capH: CGFloat = 10
             let usable = max(h - capH, 1)
             let lo = range.lowerBound, hi = range.upperBound
             let y = { (v: Double) -> CGFloat in capH / 2 + CGFloat((hi - min(max(v, lo), hi)) / (hi - lo)) * usable }
             let yv = y(value), yc = y(center)
-            let fill = dimmed ? Theme.faint : (highlighted ? Theme.accent : Theme.text)
+            let up = value > center
+            let tone: Color = dimmed ? Theme.danger.opacity(0.55)
+                : signed ? (value == center ? Theme.faint : (up ? Theme.gainUp : Theme.gainDown))
+                : (highlighted ? Theme.accent : Theme.text)
+            // tick every 3 dB (or a quarter of the range when that is not whole), longer at the ends
+            let tick = (hi - lo).truncatingRemainder(dividingBy: 3) == 0 && (hi - lo) / 3 <= 16 ? 3.0 : (hi - lo) / 4
             ZStack {
                 Path { p in
-                    for i in 0 ... 4 {
-                        let yy = y(lo + Double(i) * (hi - lo) / 4)
-                        p.move(to: CGPoint(x: w / 2 - 7, y: yy)); p.addLine(to: CGPoint(x: w / 2 - 4, y: yy))
+                    var v = lo
+                    while v <= hi + 0.001 {
+                        let yy = y(v), major = v == lo || v == hi
+                        let half: CGFloat = major ? 11 : 7
+                        p.move(to: CGPoint(x: w / 2 - half, y: yy)); p.addLine(to: CGPoint(x: w / 2 - 5, y: yy))
+                        p.move(to: CGPoint(x: w / 2 + 5, y: yy)); p.addLine(to: CGPoint(x: w / 2 + half, y: yy))
+                        v += tick
                     }
-                    p.move(to: CGPoint(x: w / 2 + 4, y: yc)); p.addLine(to: CGPoint(x: w / 2 + 7, y: yc))
                 }
                 .stroke(Theme.borderStrong, lineWidth: 1)
-                Rectangle().fill(Theme.border).frame(width: 2, height: usable).position(x: w / 2, y: h / 2)
-                Rectangle().fill(fill).frame(width: 2, height: max(abs(yc - yv), 0.5)).position(x: w / 2, y: (yc + yv) / 2)
+                // centre (0 dB) line across the whole column
+                Rectangle().fill(Theme.text.opacity(0.35)).frame(width: w - 4, height: 1).position(x: w / 2, y: yc)
+                // shade between 0 dB and the value
+                Rectangle().fill(tone.opacity(dimmed ? 0.10 : 0.16))
+                    .frame(width: max(w - 10, 4), height: max(abs(yc - yv), 0))
+                    .position(x: w / 2, y: (yc + yv) / 2)
+                // track
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    .fill(dimmed ? Theme.danger.opacity(0.18) : Theme.field)
+                    .overlay(RoundedRectangle(cornerRadius: 3, style: .continuous).strokeBorder(dimmed ? Theme.danger.opacity(0.5) : Theme.borderStrong))
+                    .frame(width: 6, height: usable + 2)
+                    .position(x: w / 2, y: h / 2)
+                Rectangle().fill(tone).frame(width: 4, height: max(abs(yc - yv), 0.5)).position(x: w / 2, y: (yc + yv) / 2)
+                // cap
                 RoundedRectangle(cornerRadius: 2, style: .continuous)
                     .fill(dimmed ? Theme.raised : Theme.text)
-                    .overlay(RoundedRectangle(cornerRadius: 2, style: .continuous).strokeBorder(highlighted ? Theme.accent : Theme.borderStrong))
-                    .frame(width: min(w - 8, 18), height: capH)
+                    .overlay(Rectangle().fill(dimmed ? Theme.danger : (signed && value != center ? tone : Color.black.opacity(0.6))).frame(height: 2))
+                    .overlay(RoundedRectangle(cornerRadius: 2, style: .continuous).strokeBorder(highlighted ? Theme.accent : (dimmed ? Theme.danger : Theme.borderStrong), lineWidth: highlighted ? 1.5 : 1))
+                    .frame(width: min(w - 6, 24), height: capH)
                     .position(x: w / 2, y: yv)
             }
             .contentShape(Rectangle())
@@ -188,8 +212,6 @@ struct VFader: View {
     }
 }
 
-/// Rotary control. Drag up/down (about 240 pt for the full range), arrow keys move one `step`,
-/// double-click resets to `center`, and the field below takes a typed value.
 struct Knob: View {
     let title: String
     let value: Double
@@ -201,6 +223,7 @@ struct Knob: View {
     var size: CGFloat = 52
     var caption = ""
     var tint: Color = Theme.text
+    var horizontal = false
     let onChange: (Double) -> Void
 
     @State private var start: Double?
@@ -210,41 +233,62 @@ struct Knob: View {
 
     var body: some View {
         let t = frac(value), tc = frac(center)
-        VStack(spacing: 6) {
-            ZStack {
-                Circle().trim(from: 0, to: 0.75)
-                    .stroke(Theme.border, style: StrokeStyle(lineWidth: 2, lineCap: .butt))
-                    .rotationEffect(.degrees(135))
-                Circle().trim(from: min(t, tc) * 0.75, to: max(t, tc) * 0.75)
-                    .stroke(focused ? Theme.accent : tint, style: StrokeStyle(lineWidth: 2.5, lineCap: .butt))
-                    .rotationEffect(.degrees(135))
-                Circle().fill(Theme.raised).overlay(Circle().strokeBorder(Theme.borderStrong)).padding(7)
-                Rectangle().fill(Theme.text).frame(width: 1.5, height: size * 0.2)
-                    .offset(y: -(size / 2 - 7) + size * 0.14)
-                    .rotationEffect(.degrees(-135 + t * 270))
-            }
-            .frame(width: size, height: size)
-            .contentShape(Circle())
-            .focusable()
-            .focusEffectDisabled()
-            .focused($focused)
-            .onKeyPress(.upArrow) { nudge(+1); return .handled }
-            .onKeyPress(.rightArrow) { nudge(+1); return .handled }
-            .onKeyPress(.downArrow) { nudge(-1); return .handled }
-            .onKeyPress(.leftArrow) { nudge(-1); return .handled }
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { g in focused = true; turn(g.translation.height) }
-                    .onEnded { g in turn(g.translation.height); start = nil }
-            )
-            .simultaneousGesture(TapGesture(count: 2).onEnded { if value != center { onChange(center) } })
-            NumberField(value: value, range: range, step: step, format: format, width: 60, onChange: onChange)
-            VStack(spacing: 1) {
-                Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.text)
-                if !caption.isEmpty { Text(caption).font(.system(size: 10)).foregroundStyle(Theme.faint) }
+        Group {
+            if horizontal {
+                HStack(spacing: 8) {
+                    dial
+                    VStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.text)
+                            if !caption.isEmpty { Text(caption).font(.system(size: 10)).foregroundStyle(Theme.faint).lineLimit(1) }
+                        }
+                        NumberField(value: value, range: range, step: step, format: format, width: 54, onChange: onChange)
+                    }
+                    .fixedSize()
+                }
+            } else {
+                VStack(spacing: 6) {
+                    dial
+                    NumberField(value: value, range: range, step: step, format: format, width: 60, onChange: onChange)
+                    VStack(spacing: 1) {
+                        Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.text)
+                        if !caption.isEmpty { Text(caption).font(.system(size: 10)).foregroundStyle(Theme.faint) }
+                    }
+                }
             }
         }
         .help("Drag up or down, or click and use the arrow keys (\(String(format: "%.1f", step)) \(unit) per press). Double-click resets.")
+    }
+
+    private var dial: some View {
+        let t = frac(value), tc = frac(center)
+        return ZStack {
+            Circle().trim(from: 0, to: 0.75)
+                .stroke(Theme.border, style: StrokeStyle(lineWidth: 2, lineCap: .butt))
+                .rotationEffect(.degrees(135))
+            Circle().trim(from: min(t, tc) * 0.75, to: max(t, tc) * 0.75)
+                .stroke(focused ? Theme.accent : tint, style: StrokeStyle(lineWidth: 2.5, lineCap: .butt))
+                .rotationEffect(.degrees(135))
+            Circle().fill(Theme.raised).overlay(Circle().strokeBorder(Theme.borderStrong)).padding(7)
+            Rectangle().fill(Theme.text).frame(width: 1.5, height: size * 0.2)
+                .offset(y: -(size / 2 - 7) + size * 0.14)
+                .rotationEffect(.degrees(-135 + t * 270))
+        }
+        .frame(width: size, height: size)
+        .contentShape(Circle())
+        .focusable()
+        .focusEffectDisabled()
+        .focused($focused)
+        .onKeyPress(.upArrow) { nudge(+1); return .handled }
+        .onKeyPress(.rightArrow) { nudge(+1); return .handled }
+        .onKeyPress(.downArrow) { nudge(-1); return .handled }
+        .onKeyPress(.leftArrow) { nudge(-1); return .handled }
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { g in focused = true; turn(g.translation.height) }
+                .onEnded { g in turn(g.translation.height); start = nil }
+        )
+        .simultaneousGesture(TapGesture(count: 2).onEnded { if value != center { onChange(center) } })
     }
 
     private func set(_ raw: Double) {
