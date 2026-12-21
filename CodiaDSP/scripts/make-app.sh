@@ -14,16 +14,15 @@ cp -R "$BIN/CodiaDSP_CodiaKit.bundle" "$APP/Contents/Resources/"
 cp "$BIN/codia-probe" build/codia-probe
 cp -R "$BIN/CodiaDSP_CodiaKit.bundle" build/ 2>/dev/null || true
 ICON=""
-if [ -f ../extracted/main.ico ]; then
+# High-resolution icon drawn by scripts/make-icon.swift (redraw: swift scripts/make-icon.swift assets/AppIcon-1024.png).
+if [ -f assets/AppIcon-1024.png ]; then
   TMP="$(mktemp -d)"
-  if sips -s format png ../extracted/main.ico --out "$TMP/icon.png" >/dev/null 2>&1; then
-    mkdir -p "$TMP/AppIcon.iconset"
-    for s in 16 32 128 256 512; do
-      sips -z $s $s "$TMP/icon.png" --out "$TMP/AppIcon.iconset/icon_${s}x${s}.png" >/dev/null
-      sips -z $((s*2)) $((s*2)) "$TMP/icon.png" --out "$TMP/AppIcon.iconset/icon_${s}x${s}@2x.png" >/dev/null
-    done
-    iconutil -c icns "$TMP/AppIcon.iconset" -o "$APP/Contents/Resources/AppIcon.icns" && ICON="AppIcon"
-  fi
+  mkdir -p "$TMP/AppIcon.iconset"
+  for s in 16 32 128 256 512; do
+    sips -z $s $s assets/AppIcon-1024.png --out "$TMP/AppIcon.iconset/icon_${s}x${s}.png" >/dev/null
+    sips -z $((s*2)) $((s*2)) assets/AppIcon-1024.png --out "$TMP/AppIcon.iconset/icon_${s}x${s}@2x.png" >/dev/null
+  done
+  iconutil -c icns "$TMP/AppIcon.iconset" -o "$APP/Contents/Resources/AppIcon.icns" && ICON="AppIcon"
   rm -rf "$TMP"
 fi
 cat > "$APP/Contents/Info.plist" <<PLIST

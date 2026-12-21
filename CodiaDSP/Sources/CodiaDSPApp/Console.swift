@@ -936,14 +936,14 @@ struct MasterStripTop: View {
         let range = (p?.min ?? -60) ... (p?.max ?? 15)
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Master").font(.system(size: 13, weight: .semibold)).foregroundStyle(g.mute ? Theme.danger : Theme.text).fixedSize()
+                Text("Master").font(.system(size: 13, weight: .semibold)).foregroundStyle(g.mute ? Theme.danger : Theme.master).fixedSize()
                     .help("Master volume for all outputs")
                 if stacked { Text("All outputs").font(.system(size: 12)).foregroundStyle(Theme.faint).lineLimit(1) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 6) {
                 Slider(value: Binding(get: { Double(g.db) }, set: { var v = g; v.db = Float(($0 * 10).rounded() / 10); c.setMaster(v) }), in: range)
-                    .controlSize(.mini).tint(Theme.muted)
+                    .controlSize(.mini).tint(Theme.master)
                 NumberField(value: Double(g.db), range: range, step: 0.1, format: "%.1f", width: 50, fontSize: 12) {
                     var v = g; v.db = Float($0); c.setMaster(v)
                 }
@@ -956,7 +956,7 @@ struct MasterStripTop: View {
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
-        .background(g.mute ? Theme.danger.opacity(0.16) : Theme.raised.opacity(0.5))
-        .overlay(alignment: .top) { Rectangle().fill(g.mute ? Theme.danger : .clear).frame(height: 2) }
+        .background(g.mute ? Theme.danger.opacity(0.16) : Theme.master.opacity(0.09))
+        .overlay(alignment: .top) { Rectangle().fill(g.mute ? Theme.danger : Theme.master).frame(height: 2) }
     }
 }

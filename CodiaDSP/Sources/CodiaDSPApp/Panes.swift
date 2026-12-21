@@ -123,7 +123,7 @@ struct MasterStrip: View {
         let p = c.model?.param("MCUGAIN", "Gain")
         let range = (p?.min ?? -60) ... (p?.max ?? 15)
         VStack(spacing: 8) {
-            Text("Master").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.text)
+            Text("Master").font(.system(size: 12, weight: .semibold)).foregroundStyle(g.mute ? Theme.danger : Theme.master)
             Text("All outputs").font(.system(size: 10)).foregroundStyle(Theme.faint)
             Spacer().frame(height: 14)
             VFader(value: Double(g.db), range: range, step: 0.1, dimmed: g.mute) { var v = g; v.db = Float($0); c.setMaster(v) }
@@ -134,7 +134,8 @@ struct MasterStrip: View {
         }
         .padding(.vertical, 10)
         .frame(maxHeight: .infinity)
-        .background(g.mute ? Theme.danger.opacity(0.16) : Theme.surface)
+        .background(g.mute ? Theme.danger.opacity(0.16) : Theme.master.opacity(0.09))
+        .overlay(alignment: .top) { Rectangle().fill(g.mute ? Theme.danger : Theme.master).frame(height: 2) }
     }
 }
 
