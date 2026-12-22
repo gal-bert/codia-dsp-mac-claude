@@ -191,7 +191,7 @@ struct EqGraphPanel: View {
             return EqGraph.Overlay(label: "CH\(i + 1)", color: Theme.channel(i), bands: c.state.peq[o] ?? [], hpf: c.state.hpf[o], lpf: c.state.lpf[o])
         }
         Panel(title: "CH\(channelNumber(ch)) · \(channelName(c, ch))") {
-            Hint("Drag a point or the HPF / LPF tabs")
+            Hint("Drag a point, or an HPF / LPF tab or line")
             Spacer(minLength: 10)
             CompareChips(outs: outs, current: ch, compare: $compare).fixedSize()
             Button("Flatten") { c.flattenEq(ch) }
@@ -330,8 +330,15 @@ struct EqGraph: View {
         let hpf: CrossoverValue?, lpf: CrossoverValue?
     }
 
-    @State private var dragStart: PeqBand?
-    @State private var fcStart: Double?
+    /// What the pointer is on. A band point, or a crossover edge (its tab or its line).
+    private enum Target: Equatable { case band(Int), crossover(high: Bool) }
+
+    /// A press in progress, with the value it started from. `target` is nil when the press began on empty graph,
+    /// so sweeping across a point does not pick it up.
+    private struct Press { let target: Target?; let band: PeqBand?; let crossover: CrossoverValue?; var moved = false }
+
+    @State private var press: Press?
+    @State private var hover: Target?
 
     private var dbHi: Double { max(12, (gainRange.upperBound / 6).rounded(.up) * 6 + 6) }
     private var dbLo: Double { -dbHi - 6 }
@@ -345,87 +352,170 @@ struct EqGraph: View {
             ZStack {
                 Canvas { ctx, _ in draw(ctx, plot: plot, x: x, y: y) }
                 ForEach(Array(bands.enumerated()), id: \.offset) { i, b in
-                    handle(i, b, at: CGPoint(x: x(Double(b.fc)), y: y(Double(b.gainDb))), plot: plot)
+                    handle(i, b, at: CGPoint(x: x(Double(b.fc)), y: y(Double(b.gainDb))))
                 }
-                if let h = hpf { crossoverTab(h, high: true, px: x(Double(h.fc)), plot: plot) }
-                if let l = lpf { crossoverTab(l, high: false, px: x(Double(l.fc)), plot: plot) }
+                if let h = hpf { crossoverTab(h, high: true, plot: plot) }
+                if let l = lpf { crossoverTab(l, high: false, plot: plot) }
             }
+            // One gesture for the whole graph, which finds what is under the pointer itself. Points and tabs are placed
+            // with .position, so each fills the graph; separate gestures on those stacked layers did not get the mouse.
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { g in drag(g, plot: plot) }
+                    .onEnded { g in drag(g, plot: plot); press = nil }
+            )
+            .simultaneousGesture(SpatialTapGesture(count: 2).onEnded { g in
+                guard case .band(let i)? = target(at: g.location, plot: plot), bands[i].gainDb != 0 else { return }
+                var v = bands[i]; v.gainDb = 0; onBandChange(i, v)
+            })
+            .onContinuousHover { phase in
+                switch phase {
+                case .active(let p):
+                    let t = target(at: p, plot: plot)
+                    if t != hover { hover = t }
+                    switch t {
+                    case .crossover: NSCursor.resizeLeftRight.set()
+                    case .band: NSCursor.openHand.set()
+                    case nil: NSCursor.arrow.set()
+                    }
+                case .ended: hover = nil; NSCursor.arrow.set()
+                }
+            }
+            .help(tip)
+        }
+    }
+
+    // MARK: Pointer
+
+    private func xPos(_ f: Double, _ plot: CGRect) -> CGFloat {
+        min(max(plot.minX + CGFloat(log10(max(f, 1) / 20) / 3) * plot.width, plot.minX), plot.maxX)
+    }
+
+    private func yPos(_ db: Double, _ plot: CGRect) -> CGFloat {
+        plot.minY + CGFloat((dbHi - min(max(db, dbLo), dbHi)) / (dbHi - dbLo)) * plot.height
+    }
+
+    private func tabText(_ v: CrossoverValue, high: Bool) -> String {
+        "\(high ? "HPF" : "LPF") \(compactHz(Double(v.fc)))\(v.bypass ? " off" : "")"
+    }
+
+    /// Where a crossover tab sits: HPF to the right of its line, LPF to the left, in the strip above the plot.
+    private func tabRect(_ v: CrossoverValue, high: Bool, _ plot: CGRect) -> CGRect {
+        let w = CGFloat(tabText(v, high: high).count) * 7.2 + 16
+        let px = xPos(Double(v.fc), plot)
+        let left = high ? min(px, plot.maxX - w) : max(px - w, plot.minX)
+        return CGRect(x: left, y: plot.minY - 27, width: w, height: 22)
+    }
+
+    /// The tab under the pointer, else the nearest point within 18 pt, else a crossover line within 6 pt.
+    private func target(at p: CGPoint, plot: CGRect) -> Target? {
+        let edges = [(true, hpf), (false, lpf)].compactMap { high, v in v.map { (high: high, value: $0) } }
+        if let e = edges.filter({ tabRect($0.value, high: $0.high, plot).insetBy(dx: -4, dy: -4).contains(p) })
+            .min(by: { abs(tabRect($0.value, high: $0.high, plot).midX - p.x) < abs(tabRect($1.value, high: $1.high, plot).midX - p.x) }) {
+            return .crossover(high: e.high)
+        }
+        var best: (i: Int, d: CGFloat)?
+        for (i, b) in bands.enumerated() {
+            var d = hypot(xPos(Double(b.fc), plot) - p.x, yPos(Double(b.gainDb), plot) - p.y)
+            guard d <= 18 else { continue }
+            if i == selected { d -= 3 }      // of two overlapping points, prefer the selected one
+            if best == nil || d < best!.d { best = (i, d) }
+        }
+        if let best { return .band(best.i) }
+        guard p.y >= plot.minY - 6, p.y <= plot.maxY else { return nil }
+        if let e = edges.map({ (high: $0.high, d: abs(xPos(Double($0.value.fc), plot) - p.x)) }).filter({ $0.d <= 6 }).min(by: { $0.d < $1.d }) {
+            return .crossover(high: e.high)
+        }
+        return nil
+    }
+
+    private func drag(_ g: DragGesture.Value, plot: CGRect) {
+        if press == nil {
+            let t = target(at: g.startLocation, plot: plot)
+            switch t {
+            case .band(let i)?: selected = i; press = Press(target: t, band: bands[i], crossover: nil)
+            case .crossover(let high)?: press = Press(target: t, band: nil, crossover: high ? hpf : lpf)
+            case nil: press = Press(target: nil, band: nil, crossover: nil)
+            }
+        }
+        guard var p = press else { return }
+        // A plain click selects without changing any value.
+        if !p.moved {
+            guard hypot(g.translation.width, g.translation.height) >= 2 else { return }
+            p.moved = true; press = p
+        }
+        if case .band(let i)? = p.target, let start = p.band { move(i, from: start, by: g.translation, plot: plot) }
+        if case .crossover(let high)? = p.target, let start = p.crossover { dragCrossover(high: high, from: start, dx: g.translation.width, plot: plot) }
+    }
+
+    private var tip: String {
+        switch hover {
+        case .band(let i)? where bands.indices.contains(i):
+            let b = bands[i]
+            return "Band \(i + 1)\(b.bypass ? " (off)" : ""): \(compactHz(Double(b.fc))) Hz, \(String(format: "%+.1f", b.gainDb)) dB, Q \(String(format: "%.2f", b.q)). Double-click for 0 dB."
+        case .crossover(let high)?:
+            let off = (high ? hpf : lpf)?.bypass == true
+            return "Drag to change the \(high ? "high" : "low")-pass frequency\(off ? " (the filter is off; turn it on below)" : "")"
+        default: return ""
         }
     }
 
     @ViewBuilder
-    private func handle(_ i: Int, _ b: PeqBand, at pt: CGPoint, plot: CGRect) -> some View {
+    private func handle(_ i: Int, _ b: PeqBand, at pt: CGPoint) -> some View {
         let isSel = i == selected
-        let d: CGFloat = isSel ? 18 : 12
+        let hot = hover == .band(i)
+        let d: CGFloat = isSel ? 18 : (hot ? 16 : 12)
         Circle()
             .fill(isSel ? (b.bypass ? Theme.danger : Theme.accent) : (b.bypass ? Theme.danger.opacity(0.25) : Theme.field))
-            .overlay(Circle().strokeBorder(b.bypass ? Theme.danger : (isSel ? Color.white : Theme.text), style: StrokeStyle(lineWidth: 1.5, dash: b.bypass && !isSel ? [2, 2] : [])))
+            .overlay(Circle().strokeBorder(b.bypass ? Theme.danger : (isSel ? Color.white : Theme.text), style: StrokeStyle(lineWidth: hot ? 2 : 1.5, dash: b.bypass && !isSel ? [2, 2] : [])))
             .overlay { if isSel { Text("\(i + 1)").font(Theme.mono(9, .bold)).foregroundStyle(.black) } }
             .frame(width: d, height: d)
-            .frame(width: 30, height: 30)
-            .contentShape(Circle())
+            .accessibilityLabel("Band \(i + 1), \(compactHz(Double(b.fc))) Hz, \(String(format: "%+.1f", b.gainDb)) dB")
             .position(pt)
             .zIndex(isSel ? 1 : 0)
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { g in move(i, b, by: g.translation, plot: plot) }
-                    .onEnded { g in move(i, b, by: g.translation, plot: plot); dragStart = nil }
-            )
-            .simultaneousGesture(TapGesture(count: 2).onEnded { var v = b; v.gainDb = 0; if v != b { onBandChange(i, v) } })
-            .help("Band \(i + 1)\(b.bypass ? " (off)" : ""): \(compactHz(Double(b.fc))) Hz, \(String(format: "%+.1f", b.gainDb)) dB, Q \(String(format: "%.2f", b.q))")
+            .allowsHitTesting(false)
     }
 
-    /// A draggable tab on a crossover edge: HPF to the right of its line, LPF to the left, one row under the top.
+    /// The tab on a crossover edge. Dragging is handled by the graph's own gesture.
     @ViewBuilder
-    private func crossoverTab(_ v: CrossoverValue, high: Bool, px: CGFloat, plot: CGRect) -> some View {
+    private func crossoverTab(_ v: CrossoverValue, high: Bool, plot: CGRect) -> some View {
         let color = high ? Theme.hpf : Theme.lpf
-        let text = "\(high ? "HPF" : "LPF") \(compactHz(Double(v.fc)))\(v.bypass ? " off" : "")"
-        let w = CGFloat(text.count) * 7.2 + 16
-        let cx: CGFloat = high ? min(px + w / 2, plot.maxX - w / 2) : max(px - w / 2, plot.minX + w / 2)
+        let r = tabRect(v, high: high, plot)
+        let hot = hover == .crossover(high: high)
         let fill: Color = v.bypass ? Theme.field : color
-        let edge: Color = v.bypass ? color.opacity(0.6) : Color.clear
-        let tip: String = "Drag to change the " + (high ? "high" : "low") + "-pass frequency" + (v.bypass ? " (the filter is off; turn it on below)" : "")
-        Text(text)
+        let edge: Color = hot ? Color.white : (v.bypass ? color.opacity(0.6) : Color.clear)
+        let dash: [CGFloat] = v.bypass ? [3, 2] : []
+        Text(tabText(v, high: high))
             .font(Theme.mono(11, .semibold))
             .foregroundStyle(v.bypass ? color : Color.black)
             .lineLimit(1).fixedSize()
-            .frame(width: w, height: 22)
+            .frame(width: r.width, height: r.height)
             .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(fill))
-            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(edge, style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
-            .contentShape(Rectangle())
-            .position(x: cx, y: plot.minY - 16)
+            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(edge, style: StrokeStyle(lineWidth: 1, dash: dash)))
+            .position(x: r.midX, y: r.midY)
             .zIndex(2)
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { g in dragCrossover(v, high: high, dx: g.translation.width, plot: plot) }
-                    .onEnded { g in dragCrossover(v, high: high, dx: g.translation.width, plot: plot); fcStart = nil }
-            )
-            .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
-            .help(tip)
+            .allowsHitTesting(false)
     }
 
-    private func dragCrossover(_ v: CrossoverValue, high: Bool, dx: CGFloat, plot: CGRect) {
-        if fcStart == nil { fcStart = Double(v.fc) }
-        guard let s = fcStart else { return }
-        let t = Double((CGFloat(log10(s / 20) / 3) * plot.width + dx) / plot.width)
-        let f = min(max(20 * pow(1000, t), 20), 22000)
+    private func dragCrossover(high: Bool, from s: CrossoverValue, dx: CGFloat, plot: CGRect) {
+        let t = log10(Double(s.fc) / 20) / 3 + Double(dx / plot.width)
+        let f = min(max(20 * pow(1000, t), 20), 20000)
         // Round to a sensible step for the range: 1 Hz below 200, 5 Hz below 2k, 50 Hz above.
         let step: Double = f < 200 ? 1 : (f < 2000 ? 5 : 50)
-        var n = v; n.fc = UInt32((f / step).rounded() * step)
-        if n != v { onCrossoverChange(high, n) }
+        var n = s; n.fc = UInt32((f / step).rounded() * step)
+        if n != (high ? hpf : lpf) { onCrossoverChange(high, n) }
     }
 
-    private func move(_ i: Int, _ b: PeqBand, by t: CGSize, plot: CGRect) {
-        if dragStart == nil { dragStart = b; selected = i }
-        guard let s = dragStart else { return }
-        let x0 = plot.minX + CGFloat(log10(Double(s.fc) / 20) / 3) * plot.width
-        let nx = min(max(x0 + t.width, plot.minX), plot.maxX)
+    private func move(_ i: Int, from s: PeqBand, by t: CGSize, plot: CGRect) {
+        guard bands.indices.contains(i) else { return }
+        let nx = min(max(xPos(Double(s.fc), plot) + t.width, plot.minX), plot.maxX)
         let f = 20 * pow(1000, Double((nx - plot.minX) / plot.width))
         let dg = -Double(t.height / plot.height) * (dbHi - dbLo)
         var v = s
         v.fc = UInt32(f.rounded())
         v.gainDb = Float((min(max(Double(s.gainDb) + dg, gainRange.lowerBound), gainRange.upperBound) * 10).rounded() / 10)
-        if v != b { onBandChange(i, v) }
+        if v != bands[i] { onBandChange(i, v) }
     }
 
     private func draw(_ ctx: GraphicsContext, plot: CGRect, x: (Double) -> CGFloat, y: (Double) -> CGFloat) {
