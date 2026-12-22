@@ -317,7 +317,7 @@ public extension CodiaDevice {
             steps.append { if case .remoteOut(_, let v) = try await self.read(.remoteOut(index: a.mdindex, ro)) { s.remoteOut = v } }
         }
         for a in m.addresses("OUTMODE") {
-            let cur = s.outputModes[a.channel] ?? OutputModeValue(chn: UInt8(channelNumber(a.channel)), site: 0, side: 0, speaker: 7)
+            let cur = s.outputModes[a.channel] ?? OutputModeValue(chn: 0, site: 0, side: 0, speaker: 7)
             steps.append { if case .outputMode(_, let v) = try await self.read(.outputMode(index: a.mdindex, cur)) { s.outputModes[a.channel] = v } }
         }
         if let a = m.addresses("AUXMODE").first {

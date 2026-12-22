@@ -73,6 +73,12 @@ public final class ModelCatalog: @unchecked Sendable {
         do { return try ModelCatalog(bundle: .module) } catch { fatalError("Model tables missing from bundle: \(error)") }
     }()
 
+    /// Where the Windows app's controls use other limits than its database, the controls win: they decide what the
+    /// app can send. EQ faders are ±15 dB (`Frm002.InilitEqControl`; the table says ±6, and tunes saved by the app
+    /// do go past 6). Output and master faders stop at +6 dB (`Frm001`; the table says +15). A cleared speaker type is
+    /// saved as site, side and speaker 0 (`Frm001`), below the table's minimum side of 1.
+    static let controlLimits: [String: ClosedRange<Double>] = ["PEQ.Gain": -15 ... 15, "GAIN.Gain": -60 ... 6, "MCUGAIN.Gain": -60 ... 6, "OUTMODE.Side": 0 ... 3]
+
     public init(models: [UInt8: ModelDefinition]) { self.models = models }
 
     public convenience init(bundle: Bundle) throws {
@@ -92,11 +98,12 @@ public final class ModelCatalog: @unchecked Sendable {
                 return ModuleAddress(module: m, channel: r["channel"] ?? "", mdindex: i, band: Int(r["xh"] ?? "") ?? 0, funget: f)
             }
             let ps = param.filter { $0["proid"] == String(pid) }.map { r -> ParamSpec in
+                let limits = Self.controlLimits["\(r["module"] ?? "").\(r["parmname"] ?? "")"]
                 let fixed = (r["fixedval"] ?? "").replacingOccurrences(of: "\n", with: "").replacingOccurrences(of: "\r", with: "")
                 let names = fixed.split(separator: "|", maxSplits: 1).first.map { $0.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) } } ?? []
                 return ParamSpec(module: r["module"] ?? "", name: r["parmname"] ?? "", chntype: r["chntype"] ?? "",
                                  datatype: r["datatype"] ?? "", unit: r["unit"] ?? "",
-                                 min: Double(r["minvalue"] ?? ""), max: Double(r["maxvalue"] ?? ""), step: Double(r["step"] ?? ""),
+                                 min: limits?.lowerBound ?? Double(r["minvalue"] ?? ""), max: limits?.upperBound ?? Double(r["maxvalue"] ?? ""), step: Double(r["step"] ?? ""),
                                  defaults: (r["defvalue"] ?? "").split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) },
                                  enumNames: fixed.contains("|") ? names : [], remark: r["rem"] ?? "")
             }

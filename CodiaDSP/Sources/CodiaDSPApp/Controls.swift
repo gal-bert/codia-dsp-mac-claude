@@ -134,7 +134,10 @@ struct Chip: View {
 /// Vertical fader. Drag to move (relative), double-click to return to `center`.
 struct VFader: View {
     let value: Double
+    /// What the track shows.
     let range: ClosedRange<Double>
+    /// How far a drag can go, when that is further than the track shows.
+    var limits: ClosedRange<Double>?
     var center: Double = 0
     var step: Double = 0.1
     var highlighted = false
@@ -145,7 +148,8 @@ struct VFader: View {
     var onBegin: () -> Void = {}
     let onChange: (Double) -> Void
 
-    @State private var start: Double?
+    /// Value and scale when the drag began. The scale is kept, so a track that widens mid-drag doesn't make the value jump.
+    @State private var start: (value: Double, span: Double)?
 
     var body: some View {
         GeometryReader { geo in
@@ -197,16 +201,18 @@ struct VFader: View {
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
-                    .onChanged { g in drag(g.translation.height, usable: usable, lo: lo, hi: hi) }
-                    .onEnded { g in drag(g.translation.height, usable: usable, lo: lo, hi: hi); start = nil }
+                    .onChanged { g in drag(g.translation.height, usable: usable) }
+                    .onEnded { g in drag(g.translation.height, usable: usable); start = nil }
             )
             .simultaneousGesture(TapGesture(count: 2).onEnded { if value != center { onChange(center) } })
         }
     }
 
-    private func drag(_ dy: CGFloat, usable: CGFloat, lo: Double, hi: Double) {
-        if start == nil { start = value; onBegin() }
-        var v = min(max((start ?? value) - Double(dy / usable) * (hi - lo), lo), hi)
+    private func drag(_ dy: CGFloat, usable: CGFloat) {
+        if start == nil { start = (value, range.upperBound - range.lowerBound); onBegin() }
+        guard let start else { return }
+        let l = limits ?? range
+        var v = min(max(start.value - Double(dy / usable) * start.span, l.lowerBound), l.upperBound)
         if step > 0 { v = (v / step).rounded() * step }
         if v != value { onChange(v) }
     }

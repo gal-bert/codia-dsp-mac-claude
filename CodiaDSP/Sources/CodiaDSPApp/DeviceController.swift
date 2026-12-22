@@ -11,12 +11,18 @@ final class DeviceController {
     var connection: Connection = .disconnected
     var model: ModelDefinition?
     var state = DeviceState()
+    /// What the DSP itself holds, as of the last read. It differs from `state` after edits made in dry run.
+    private var deviceState = DeviceState()
     var hasFullRead = false
     var isBusy = false
     var progress: (done: Int, total: Int) = (0, 0)
     var writesEnabled = false
     var lastSnapshotURL: URL?
     var errorMessage: String?
+    /// Good news, shown the same way as `errorMessage` and cleared after a few seconds.
+    private(set) var notice: String?
+    /// A tune file that has been read and checked, waiting for the user to confirm.
+    var importPlan: ImportPlan?
     var log: [TrafficEntry] = []
     var transportDescription = ""
     /// UI selection shared by the console panels (EQ, crossover and the car view follow it).
@@ -24,7 +30,8 @@ final class DeviceController {
     var selectedBand = 0
     /// Preset slots for which this Mac holds crossover / master / boost settings (see `McuPresetExtras`).
     var presetExtrasSlots: Set<Int> = []
-    private let extrasStore = PresetExtrasStore()
+    private let extrasStore: PresetExtrasStore
+    private let backupDirectory: URL
     private var deviceKey: String? { state.info.map(PresetExtrasStore.deviceKey) }
 
     private var device: CodiaDevice?
@@ -32,6 +39,11 @@ final class DeviceController {
     private var pendingOrder: [String] = []
     private var sender: Task<Void, Never>?
     private var keepAlive: Task<Void, Never>?
+
+    init(backupDirectory: URL = DeviceSnapshot.defaultDirectory, extrasStore: PresetExtrasStore = PresetExtrasStore()) {
+        self.backupDirectory = backupDirectory
+        self.extrasStore = extrasStore
+    }
 
     var isConnected: Bool { if case .connected = connection { return true }; return false }
     var isSimulated: Bool { connection == .connected(simulated: true) }
@@ -74,6 +86,8 @@ final class DeviceController {
         hasFullRead = false
         model = nil
         state = DeviceState()
+        deviceState = DeviceState()
+        importPlan = nil
     }
 
     private func deviceRemoved() {
@@ -105,6 +119,7 @@ final class DeviceController {
             }
             let s = try await device.readAll { done, total in Task { @MainActor in self.progress = (done, total) } }
             state = s
+            deviceState = s
             hasFullRead = true
             if let m = model, !m.outputs.contains(selectedChannel) { selectedChannel = m.outputs.first ?? "Out0" }
             if selectedBand >= (s.peq[selectedChannel]?.count ?? 0) { selectedBand = 0 }
@@ -131,35 +146,142 @@ final class DeviceController {
 
     // MARK: Write enable
 
-    /// Saves a snapshot of the state read from the device, then allows writes.
-    func enableWrites() {
-        guard let device, let model, hasFullRead else { errorMessage = "Read the device first."; return }
-        do {
-            let snap = DeviceSnapshot(proId: model.proId, modelName: model.name, note: "Automatic backup before enabling writes", state: state)
-            lastSnapshotURL = try snap.save()
-        } catch {
-            errorMessage = "Could not save the backup snapshot, so writes stay off: \(error.localizedDescription)"
-            return
-        }
+    /// Settings changed on screen during dry run, which the DSP doesn't have.
+    var unsentChanges: TuneChanges {
+        hasFullRead && !writesEnabled ? TuneChanges(from: deviceState, to: state) : TuneChanges(from: state, to: state)
+    }
+
+    /// Saves a snapshot of what the DSP holds, then allows writes. Edits made during dry run are sent or dropped,
+    /// so the screen and the DSP agree from here on.
+    func enableWrites(sendEdits: Bool) {
+        guard let device, hasFullRead, saveBackup(deviceState, note: "Automatic backup before enabling writes", orElse: "writes stay off") else { return }
+        pending.removeAll(); pendingOrder.removeAll()
         Task {
-            do { try await device.setWritesEnabled(true); writesEnabled = true } catch { errorMessage = error.localizedDescription }
+            do {
+                try await device.setWritesEnabled(true)
+                let wanted = state
+                writesEnabled = true
+                state = deviceState
+                if sendEdits { apply(wanted) }
+            } catch { errorMessage = error.localizedDescription }
         }
     }
 
     func disableWrites() {
         writesEnabled = false
+        deviceState = state
         Task { try? await device?.setWritesEnabled(false) }
     }
 
-    func exportSnapshot(to url: URL) {
-        guard let model else { return }
+    private func saveBackup(_ s: DeviceState, note: String, orElse consequence: String) -> Bool {
+        guard let model else { return false }
         do {
-            try DeviceSnapshot(proId: model.proId, modelName: model.name, note: "Exported from CodiaDSP", state: state).jsonData().write(to: url)
-            lastSnapshotURL = url
+            lastSnapshotURL = try DeviceSnapshot(proId: model.proId, modelName: model.name, note: note, state: s).save(in: backupDirectory)
+            return true
+        } catch {
+            errorMessage = "Could not save a backup, so \(consequence): \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    private func show(notice text: String) {
+        notice = text
+        Task { try? await Task.sleep(for: .seconds(8)); if notice == text { notice = nil } }
+    }
+    func dismissNotice() { notice = nil }
+
+    // MARK: Configuration files
+
+    struct ImportPlan: Identifiable {
+        let id = UUID()
+        let fileName: String
+        let file: TuneFile
+    }
+
+    var canUseFiles: Bool { hasFullRead && !isBusy }
+
+    /// Writes the settings on screen. `.json` gives this app's format, anything else the Windows app's.
+    func exportConfiguration(to url: URL) {
+        guard let model, hasFullRead else { return }
+        do {
+            let json = url.pathExtension.lowercased() == "json"
+            try (json ? TuneFile.jsonData(state, model: model) : TuneFile.windowsData(state, model: model)).write(to: url, options: .atomic)
+            show(notice: "Exported \(url.lastPathComponent).")
+        } catch { errorMessage = "Export failed: \(error.localizedDescription)" }
+    }
+
+    /// Reads and checks a file. Nothing changes until `importConfiguration` is called from the confirmation sheet.
+    func openConfiguration(_ url: URL) {
+        guard let model, canUseFiles else { errorMessage = "Connect and read the DSP before importing a configuration."; return }
+        do {
+            let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard size <= 8 << 20 else { throw TuneFileError.notATune }
+            let file = try TuneFile.load(try Data(contentsOf: url))
+            guard file.proId == model.proId else {
+                let same = file.modelName == model.name
+                throw TuneFileError.wrongModel(file: same ? "\(file.modelName) (ProId \(file.proId))" : file.modelName, device: same ? "\(model.name) (ProId \(model.proId))" : model.name)
+            }
+            errorMessage = nil
+            importPlan = ImportPlan(fileName: url.lastPathComponent, file: file)
         } catch { errorMessage = error.localizedDescription }
     }
 
+    /// Applies a tune the user confirmed. In dry run it only changes the screen, like any other edit.
+    func importConfiguration(_ tune: DeviceState, fileName: String) {
+        guard hasFullRead, saveBackup(state, note: "Automatic backup before importing \(fileName)", orElse: "nothing was imported") else { return }
+        errorMessage = nil
+        apply(tune)
+        if writesEnabled {
+            enqueue("import.done") { [weak self] _ in
+                await MainActor.run { if let self, self.errorMessage == nil { self.show(notice: "Imported \(fileName) and sent it to the DSP.") } }
+            }
+        } else {
+            show(notice: "Imported \(fileName) on screen only. Turn writes on to send it to the DSP.")
+        }
+    }
+
+    /// Sends only what differs, filters before levels and the master last, so a new level never plays through an old crossover.
+    private func apply(_ wanted: DeviceState) {
+        guard let m = model else { return }
+        let t = m.clamped(tune: wanted).state
+        let d = TuneChanges(from: state, to: t)
+        for ch in d.hpf { setCrossover(ch, high: true, t.hpf[ch]!) }
+        for ch in d.lpf { setCrossover(ch, high: false, t.lpf[ch]!) }
+        for (ch, bands) in d.peq.sorted(by: { $0.key < $1.key }) {
+            if bands.count == 1 { setPeqBand(ch, bands[0], t.peq[ch]![bands[0]]) } else { setChannelEq(ch, t.peq[ch]!) }
+        }
+        for ch in d.delays { setDelay(ch, t.delays[ch]!) }
+        if d.delayMode, let v = t.delayMode, let a = m.addresses("DELAYMODE").first {
+            state.delayMode = v
+            enqueue("delaymode") { try await $0.write(.delayMode(index: a.mdindex, pindex: 0, v)) }
+        }
+        if d.routing, let v = t.mixers, let a = m.addresses("MIXERS").first {
+            state.mixers = v
+            enqueue("mixers") { try await $0.writeMixers(index: UInt8(a.mdindex), masks: v) }
+        }
+        if d.inputMode, let v = t.inputMode, let a = m.addresses("IN_MODE").first {
+            state.inputMode = v
+            enqueue("inmode") { try await $0.write(.inputMode(index: a.mdindex, mode: v)) }
+        }
+        if d.auxMode, let v = t.auxMode, let a = m.addresses("AUXMODE").first {
+            state.auxMode = v
+            enqueue("auxmode") { try await $0.write(.auxMode(index: a.mdindex, mode: v)) }
+        }
+        if d.noiseGate, let v = t.noiseGate { setNoiseGate(v) }
+        if d.remoteOut, let v = t.remoteOut { setRemoteOut(v) }
+        for ch in d.outputModes {
+            var v = t.outputModes[ch]!
+            v.chn = state.outputModes[ch]?.chn ?? v.chn
+            setOutputMode(ch, v)
+        }
+        for ch in d.gains { setGain(ch, t.gains[ch]!) }
+        for n in d.boosters { setBooster(n, t.boosters[n]!) }
+        if d.master, let v = t.master { setMaster(v) }
+    }
+
     // MARK: Coalesced writes
+
+    var isIdle: Bool { sender == nil && pending.isEmpty }
 
     private func enqueue(_ key: String, _ op: @escaping @Sendable (CodiaDevice) async throws -> Void) {
         guard device != nil, model != nil else { return }
@@ -202,8 +324,15 @@ final class DeviceController {
 
     /// Sets every band of a channel to 0 dB with one channel-PEQ frame.
     func flattenEq(_ ch: String) {
-        guard let m = model, var bands = state.peq[ch] else { return }
-        for i in bands.indices { bands[i].gainDb = 0; bands[i] = m.clamped(peq: bands[i]) }
+        guard var bands = state.peq[ch] else { return }
+        for i in bands.indices { bands[i].gainDb = 0 }
+        setChannelEq(ch, bands)
+    }
+
+    /// Replaces every band of a channel with one frame.
+    private func setChannelEq(_ ch: String, _ new: [PeqBand]) {
+        guard let m = model, state.peq[ch]?.count == new.count else { return }
+        let bands = new.map { m.clamped(peq: $0) }
         state.peq[ch] = bands
         for i in bands.indices { pending.removeValue(forKey: "peq.\(ch).\(i)") }
         let msg = ChannelPeqMessage(channel: UInt8(ch.dropFirst(3)) ?? 0, bands: bands)

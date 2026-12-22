@@ -25,5 +25,6 @@ let package = Package(
             dependencies: ["CodiaKit"],
             resources: [.copy("Resources/golden_frames.tsv")]
         ),
+        .testTarget(name: "CodiaDSPAppTests", dependencies: ["CodiaDSPApp", "CodiaKit"]),
     ]
 )

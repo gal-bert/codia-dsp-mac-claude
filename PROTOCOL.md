@@ -181,8 +181,13 @@ ProPresetCopy (8) : u32 PresetNo, u32 SaveFlag
 The connected model is identified by `ProDevInf.ProId` in the fun-3 reply. **Unknown ProId ⇒ do not
 write anything.**
 
-Example ranges for ProId 141: GAIN −60…+15 dB; DELAY 0…25 ms (Fs = 48 kHz); PEQ Fc 20…22000 Hz, Gain −6…+6 dB,
+Example ranges for ProId 141: GAIN −60…+15 dB (but see below); DELAY 0…25 ms (Fs = 48 kHz); PEQ Fc 20…22000 Hz, Gain −6…+6 dB (see below),
 Q 0.27…15; HPF/LPF Fc 20…22000 Hz; NG threshold −120…−60 dB; BOOSTER −6…+6 dB; REMOUT 0…10000 ms.
+
+**Where the controls differ from the table.** The Windows app sets some limits in code and ignores the table:
+EQ faders are ±15 dB (`Frm002.InilitEqControl`; tunes saved by the app do hold +6.4 dB bands), output and master
+faders stop at +6 dB (`Frm001`), and a cleared speaker type is sent as OUTMODE site/side/speaker 0/0/0. The Mac app
+follows the controls (`ModelCatalog.controlLimits`).
 
 ## 6. Sequences
 
@@ -224,8 +229,6 @@ inside the same range. Whether the DSP honours fractions is unverified (open que
 
 - Firmware update (`FirmwareUpdate.exe`, serial COM1 115200) and fun 22/23.
 - UDP/Wi-Fi path (`UdpRecSend`).
-- `.xxxSet` tune files from the Windows app are .NET `BinaryFormatter` blobs of `DevFactory`; not portable.
-  The Mac app uses its own JSON format.
 - Fun 12 (delete) and fun 13 (copy) are only used by "load all presets from file"; not needed for v1.
 
 ## 8. Open questions to settle on hardware (read-only)
@@ -233,8 +236,32 @@ inside the same range. Whether the DSP honours fractions is unverified (open que
 1. Actual input/output report size (expect 64).
 2. Whether writes are acknowledged with fun 1 or echoed.
 3. Whether live edits survive a power cycle without a fun-10 store.
-4. Which ProId your unit reports, and that it matches a row in `DevList`.
+4. Which ProId the unit reports. The owner's tune files all say 153 (C6BS); the unit itself has not been read yet.
 5. Whether a fractional BOOSTER value (for example +1.5 dB) is applied as sent or rounded by the DSP.
 6. The centre frequencies and shapes of the Bass/Mid/Treble boosts. Neither the Windows app nor `database.dll`
    carries them; the Mac app's EQ graph shades a 100 Hz low shelf, a 1 kHz peak and an 8 kHz high shelf and
    labels them as approximate.
+
+## 9. Tune files (`.C6BSSet`, `.A8BSSets`, …)
+
+`FrmMain.ts_Save_Click` writes `<unit>Set` with the settings in use; `ts_SaveAll_Click` writes `<unit>Sets` with
+`Presets[0]` = in use and `Presets[1…31]` = the DSP's presets. Both are one `DevFactory` object through .NET's
+`BinaryFormatter` ([MS-NRBF]), then zero padding to a power of two (the app writes its whole memory buffer).
+
+| Object | Fields that matter |
+|---|---|
+| `DevFactory` | `ProId`, `DevUint` (unit name), `PresetNames[]`, `Presets[]` (`DevArchive`), `McuPreset`, `CurrentPreset`, `BootPreset` |
+| `DevArchive` | `OutDelayList[]`, `OutGainList[]`, `OutPeqList[outputs, bands of Out0]` (empty where an output has fewer), `DelayMode` |
+| `McuPreset` | `HpfList[]`, `LpfList[]`, `McuGainList[]`, `BoosterList[]`, `NoiseGateList[]`, `RemOutList[]`, `OutModeList[]`, `AuxMd`, `InputMode`, `Mixs` |
+
+Each entry carries its module `Index` (the `mdindex` of §5) and the value struct of §4. `InputMode.Index` and
+`Mixs.Mindex` are 0 on models without those modules. `Pindex` and `Unused*` hold leftovers from the DSP's replies
+and are ignored on load.
+
+On load the app compares `ProId` with the connected DSP, then sends delays (21), gains (6), PEQ per channel (15),
+delay mode (6), and the MCU settings (19). The Mac app reads and writes the same files (`CodiaKit/WindowsTuneFile.swift`,
+`NRBF.swift`), sends only what differs, and sends crossover and EQ before levels, master last.
+
+Checked against 12 files saved by the Windows app on a C6BS (ProId 153): all load, and writing them back gives the
+same bytes except `Pindex`/`Unused*` leftovers. Not checked: `…Sets` files, files from other models, and opening a
+Mac-written file in the Windows app itself.

@@ -43,7 +43,7 @@ public struct DeviceState: Codable, Equatable, Sendable {
                 s.lpf[ch] = CrossoverValue(fc: UInt32(d("LPF", "Fc", i)), type: UInt8(d("LPF", "Type", i)), bypass: d("LPF", "Bypass", i) != 0)
             }
             if m.address("OUTMODE", channel: ch) != nil {
-                s.outputModes[ch] = OutputModeValue(chn: UInt8(i), site: UInt8(d("OUTMODE", "Site", i)), side: UInt8(d("OUTMODE", "Side", i)), speaker: UInt8(d("OUTMODE", "Speaker", i)))
+                s.outputModes[ch] = OutputModeValue(chn: 0, site: UInt8(d("OUTMODE", "Site", i)), side: UInt8(d("OUTMODE", "Side", i)), speaker: UInt8(d("OUTMODE", "Speaker", i)))
             }
         }
         if m.has("MCUGAIN") { s.master = GainValue(db: Float(d("MCUGAIN", "Gain")), mute: d("MCUGAIN", "Mute") != 0, phaseNormal: d("MCUGAIN", "Phase") != 0) }

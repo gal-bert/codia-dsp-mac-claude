@@ -35,6 +35,9 @@ struct CodiaDSPApp: App {
         }
         .commands {
             CommandGroup(after: .newItem) {
+                Button("Import Configuration…") { ConfigurationFiles.chooseImport(controller) }.keyboardShortcut("o").disabled(!controller.canUseFiles)
+                Button("Export Configuration…") { ConfigurationFiles.chooseExport(controller) }.keyboardShortcut("e").disabled(!controller.canUseFiles)
+                Divider()
                 Button("Connect USB DSP") { controller.connectUSB() }.keyboardShortcut("k")
                 Button("Read from DSP") { Task { await controller.readAll() } }.keyboardShortcut("r").disabled(!controller.isConnected)
                 Button("Disconnect") { controller.disconnect() }.disabled(!controller.isConnected)
@@ -86,6 +89,17 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .overlay(alignment: .bottom) {
+            if c.errorMessage == nil, let n = c.notice {
+                HStack(spacing: 10) {
+                    Image(systemName: "checkmark.circle").foregroundStyle(Theme.boost)
+                    Text(n).font(.system(size: 12)).textSelection(.enabled).lineLimit(3)
+                    Button("Dismiss") { c.dismissNotice() }.controlSize(.small)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .floatingGlass(cornerRadius: 10)
+                .padding(20)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             if let e = c.errorMessage {
                 HStack(spacing: 10) {
                     Image(systemName: "exclamationmark.triangle").foregroundStyle(Theme.danger)
@@ -99,6 +113,8 @@ struct ContentView: View {
             }
         }
         .animation(.easeOut(duration: 0.15), value: c.errorMessage)
+        .animation(.easeOut(duration: 0.15), value: c.notice)
+        .sheet(item: Binding(get: { c.importPlan }, set: { c.importPlan = $0 })) { ImportSheet(plan: $0) }
         .hideWindowTitle()
         .toolbar {
             ToolbarItem(placement: .navigation) { StatusChip() }
@@ -115,6 +131,12 @@ struct ContentView: View {
                     Button { Task { await c.readAll() } } label: { Label("Read from DSP", systemImage: "arrow.down.circle") }
                         .disabled(c.isBusy)
                         .help("Read every setting from the DSP (read-only)")
+                    Menu {
+                        Button("Import Configuration…") { ConfigurationFiles.chooseImport(c) }
+                        Button("Export Configuration…") { ConfigurationFiles.chooseExport(c) }
+                    } label: { Label("Configuration file", systemImage: "doc") }
+                        .disabled(!c.canUseFiles)
+                        .help("Import or export a configuration file")
                     if c.writesEnabled {
                         Button { c.disableWrites() } label: { Label("Writes on", systemImage: "lock.open.fill") }
                             .tint(Theme.danger)
@@ -130,16 +152,29 @@ struct ContentView: View {
             }
         }
         .alert("Send changes to the DSP?", isPresented: $confirmWrites) {
-            Button("Enable writes", role: .destructive) { c.enableWrites() }
+            if c.unsentChanges.isEmpty {
+                Button("Enable writes", role: .destructive) { c.enableWrites(sendEdits: false) }
+            } else {
+                Button("Enable and send my changes", role: .destructive) { c.enableWrites(sendEdits: true) }
+                Button("Enable and drop my changes") { c.enableWrites(sendEdits: false) }
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("""
-            From now on every change you make is sent to the DSP immediately.
+            From now on every change you make is sent to the DSP immediately.\(unsent)
             Before you continue, make sure you have a backup of your tune from the Windows app and a way to run it (Windows PC or Parallels).
-            This app will also save what it just read as a JSON snapshot.
+            This app will also save what it read from the DSP as a backup file.
             \(c.isSimulated ? "\n(You are connected to the simulator, so nothing reaches real hardware.)" : "")
             """)
         }
+    }
+}
+
+extension ContentView {
+    /// Edits made in dry run are on screen but not in the DSP, so turning writes on has to settle them.
+    private var unsent: String {
+        let l = c.unsentChanges.lines
+        return l.isEmpty ? "" : "\n\nYou have changes on screen that the DSP doesn't have yet: \(l.map { $0.title == "EQ" ? "EQ" : $0.title.lowercased() }.joined(separator: "; "))."
     }
 }
 

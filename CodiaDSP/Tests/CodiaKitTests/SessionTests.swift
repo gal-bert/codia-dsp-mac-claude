@@ -12,17 +12,17 @@ import Testing
         #expect(a6.peqBands("Out2").count == 31)
         #expect(a6.crossoverTypeNames.count == 16)
         #expect(a6.crossoverTypeNames[3] == "ButterWorth_24dB/Oct")
-        #expect(a6.param("GAIN", "Gain")?.max == 15)
+        #expect(a6.param("GAIN", "Gain")?.max == 6)
         #expect(c.model(142)!.peqBands("Out4").count == 9)
     }
 
     @Test func clampingUsesDatabaseRanges() {
         let m = ModelCatalog.shared.model(141)!
-        #expect(m.clamped(gain: GainValue(db: 40)).db == 15)
+        #expect(m.clamped(gain: GainValue(db: 40)).db == 6)
         #expect(m.clamped(gain: GainValue(db: -99)).db == -60)
         #expect(m.clamped(delay: DelayValue(ms: 100)).ms == 25)
         let b = m.clamped(peq: PeqBand(fc: 5, gainDb: 20, q: 99, type: 2))
-        #expect(b.fc == 20 && b.gainDb == 6 && b.q == 15 && b.type == 0)
+        #expect(b.fc == 20 && b.gainDb == 15 && b.q == 15 && b.type == 0)
         #expect(m.clamped(crossover: CrossoverValue(fc: 50_000, type: 200, bypass: false), high: true) == CrossoverValue(fc: 22000, type: 15, bypass: false))
         #expect(m.clamped(mixers: [0xFFFF, 0, 0, 0, 0, 0, 0xFF]) == [0x0F, 0, 0, 0, 0, 0])
     }

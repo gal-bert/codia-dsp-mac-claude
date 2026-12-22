@@ -108,7 +108,7 @@ struct ChannelStrip: View {
                 Chip(title: "M", isOn: g.mute, onColor: Theme.danger, help: "Mute this output") { var v = g; v.mute.toggle(); c.setGain(ch, v) }
                 Chip(title: "Ø", isOn: !g.phaseNormal, help: "Invert polarity") { var v = g; v.phaseNormal.toggle(); c.setGain(ch, v) }
                 Spacer(minLength: 0)
-                Text(g.mute ? "muted" : "dB").font(Theme.mono(10)).foregroundStyle(g.mute ? Theme.danger : Theme.faint)
+                Text(g.mute ? "muted" : "dB").font(Theme.mono(10)).lineLimit(1).fixedSize().foregroundStyle(g.mute ? Theme.danger : Theme.faint)
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
@@ -340,8 +340,8 @@ struct EqGraph: View {
     @State private var press: Press?
     @State private var hover: Target?
 
-    private var dbHi: Double { max(12, (gainRange.upperBound / 6).rounded(.up) * 6 + 6) }
-    private var dbLo: Double { -dbHi - 6 }
+    private var dbHi: Double { max(12, gainRange.upperBound) }
+    private var dbLo: Double { -18 }
 
     var body: some View {
         GeometryReader { geo in
@@ -801,7 +801,9 @@ struct EqBandsPanel: View {
         let bands = c.state.peq[ch] ?? []
         let m = c.model
         let gp = m?.param("PEQ", "Gain"), qp = m?.param("PEQ", "Q")
-        let gainRange = (gp?.min ?? -6) ... (gp?.max ?? 6)
+        let gainLimits = (gp?.min ?? -6) ... (gp?.max ?? 6)
+        // Most tunes stay within ±6 dB, so the faders use that finer scale until a band goes past it.
+        let gainRange = bands.allSatisfy { abs($0.gainDb) <= 6 } && gainLimits.contains(6) && gainLimits.contains(-6) ? -6 ... 6 : gainLimits
         let qRange = (qp?.min ?? 0.27) ... (qp?.max ?? 15)
 
         Panel(title: "Parametric EQ · CH\(channelNumber(ch)) · \(bands.count) bands") {
@@ -827,7 +829,7 @@ struct EqBandsPanel: View {
                             VStack(alignment: .leading, spacing: BandColumn.spacing) {
                                 HStack(spacing: Self.gap) {
                                     ForEach(Array(bands.enumerated()), id: \.offset) { i, b in
-                                        BandColumn(index: i, band: b, width: col, selected: c.selectedBand == i, gainRange: gainRange, qRange: qRange,
+                                        BandColumn(index: i, band: b, width: col, selected: c.selectedBand == i, gainRange: gainRange, gainLimits: gainLimits, qRange: qRange,
                                                    select: { c.selectedBand = i }) { c.setPeqBand(ch, i, $0) }
                                             .id(i)
                                     }
@@ -889,7 +891,7 @@ struct BandColumn: View {
     let band: PeqBand
     let width: CGFloat
     let selected: Bool
-    let gainRange: ClosedRange<Double>
+    let gainRange: ClosedRange<Double>, gainLimits: ClosedRange<Double>
     let qRange: ClosedRange<Double>
     let select: () -> Void
     let onChange: (PeqBand) -> Void
@@ -913,7 +915,7 @@ struct BandColumn: View {
                 .font(Theme.mono(font, .medium))
                 .foregroundStyle(band.bypass ? Theme.danger : (band.gainDb == 0 ? Theme.faint : (band.gainDb > 0 ? Theme.gainUp : Theme.gainDown)))
                 .frame(height: Self.dbH)
-            VFader(value: Double(band.gainDb), range: gainRange, step: 0.1, highlighted: selected, dimmed: band.bypass, signed: true, onBegin: select) {
+            VFader(value: Double(band.gainDb), range: gainRange, limits: gainLimits, step: 0.1, highlighted: selected, dimmed: band.bypass, signed: true, onBegin: select) {
                 var v = band; v.gainDb = Float($0); onChange(v)
             }
             .frame(width: min(width - 8, 40))

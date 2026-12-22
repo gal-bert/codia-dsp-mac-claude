@@ -274,21 +274,24 @@ struct SystemView: View {
                             }
                         }
                     }
-                    Panel(title: "Snapshots") {
-                        VStack(alignment: .leading, spacing: 6) {
+                    Panel(title: "Configuration files") {
+                        VStack(alignment: .leading, spacing: 8) {
                             HStack {
-                                Button("Export snapshot…") {
-                                    let panel = NSSavePanel()
-                                    panel.allowedContentTypes = [.json]
-                                    panel.nameFieldStringValue = "\(m.name)-tune.json"
-                                    if panel.runModal() == .OK, let url = panel.url { c.exportSnapshot(to: url) }
-                                }
+                                Button("Import…") { ConfigurationFiles.chooseImport(c) }
+                                Button("Export…") { ConfigurationFiles.chooseExport(c) }
+                            }
+                            .disabled(!c.canUseFiles)
+                            Text("Files are saved as .\(TuneFile.windowsExtension(m)), the Windows app's own format, so tunes can move both ways. A file holds everything on screen: EQ, crossover, delays, levels, boosts, master and speaker types.")
+                                .font(.system(size: 11)).foregroundStyle(Theme.faint).fixedSize(horizontal: false, vertical: true)
+                            HStack {
+                                Text("Automatic backups").font(.system(size: 12))
+                                Spacer(minLength: 6)
                                 Button("Show folder") {
                                     try? FileManager.default.createDirectory(at: DeviceSnapshot.defaultDirectory, withIntermediateDirectories: true)
                                     NSWorkspace.shared.open(DeviceSnapshot.defaultDirectory)
                                 }
                             }
-                            if let u = c.lastSnapshotURL { Text("Last: \(u.lastPathComponent)").font(Theme.mono(10)).foregroundStyle(Theme.muted).textSelection(.enabled) }
+                            if let u = c.lastSnapshotURL { Text("Last backup: \(u.lastPathComponent)").font(Theme.mono(10)).foregroundStyle(Theme.muted).textSelection(.enabled) }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
